@@ -7,4 +7,5 @@ scikit-learn==1.10.0
 lightgbm==4.7.0
 xgboost==3.4.1
 tensorboard==2.22.0
+pillow>=13.0.0
 datasieve==0.1.9
