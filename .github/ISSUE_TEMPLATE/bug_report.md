@@ -49,6 +49,7 @@ Note: All issues other than enhancement requests will be closed without further 
 ### Relevant code exceptions or logs
 
 Note: Please copy/paste text of the messages, no screenshots of logs please.
+Remove API keys, passwords, tokens, webhook URLs, database connection strings, and account identifiers before posting logs or configuration in a public issue.
 
   ```
   // paste your log here

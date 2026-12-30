@@ -873,6 +873,10 @@ class FreqtradeBot(LoggingMixin):
             logger.debug(f"Can't open a new trade for {pair}: max number of trades is reached.")
             return False
 
+        # A manual entry may have opened this pair after filtering the whitelist.
+        if Trade.get_trades([Trade.is_open.is_(True), Trade.pair == pair]).first():
+            return False
+
         analyzed_df, _ = self.dataprovider.get_analyzed_dataframe(pair, self.strategy.timeframe)
         nowtime = analyzed_df.iloc[-1]["date"] if len(analyzed_df) > 0 else None
 
@@ -1038,9 +1042,14 @@ class FreqtradeBot(LoggingMixin):
         conf_bids_to_ask_delta = conf.get("bids_to_ask_delta", 0)
         logger.info(f"Checking depth of market for {pair} ...")
         order_book = self.exchange.fetch_l2_order_book(pair, 1000)
-        order_book_bids, order_book_asks = count_total_order_book(
-            order_book["bids"], order_book["asks"]
-        )
+        bid_levels, ask_levels = order_book["bids"], order_book["asks"]
+        if not bid_levels or not ask_levels:
+            logger.warning("Skipping entry for %s: order book is missing bids or asks.", pair)
+            return False
+        order_book_bids, order_book_asks = count_total_order_book(bid_levels, ask_levels)
+        if not (0 < order_book_bids < float("inf") and 0 < order_book_asks < float("inf")):
+            logger.warning("Skipping entry for %s: order book has unusable volume.", pair)
+            return False
 
         entry_side = order_book_bids if side == SignalDirection.LONG else order_book_asks
         exit_side = order_book_asks if side == SignalDirection.LONG else order_book_bids
@@ -1854,8 +1863,8 @@ class FreqtradeBot(LoggingMixin):
         :param msg: Error message.
         """
         logger.warning(msg)
-        if trade.nr_of_successful_entries == 0:
-            # this is the first entry and we didn't get filled yet, delete trade
+        if trade.nr_of_successful_entries == 0 and not trade.has_open_orders:
+            # Delete an unfilled trade only when no order still needs reconciliation.
             logger.warning(f"Removing {trade} from database.")
             self._notify_enter_cancel(
                 trade,
@@ -2082,18 +2091,21 @@ class FreqtradeBot(LoggingMixin):
                         f"as the filled amount of {filled_val} would result in an unexitable trade."
                     )
                     return False
-            corder = self.exchange.cancel_order_with_result(order_id, trade.pair, trade.amount)
-            order_obj.ft_cancel_reason = reason
-            # if replacing, retry fetching the order 3 times if the status is not what we need
-            if replacing:
-                retry_count = 0
-                while (
-                    corder.get("status") not in constants.NON_OPEN_EXCHANGE_STATES
-                    and retry_count < 3
-                ):
-                    sleep(0.5)
-                    corder = self.exchange.fetch_order(order_id, trade.pair)
-                    retry_count += 1
+            try:
+                corder = self.exchange.cancel_order_with_result(order_id, trade.pair, trade.amount)
+                # If replacing, retry fetching the order if its status is not terminal yet.
+                if replacing:
+                    retry_count = 0
+                    while (
+                        corder.get("status") not in constants.NON_OPEN_EXCHANGE_STATES
+                        and retry_count < 3
+                    ):
+                        sleep(0.5)
+                        corder = self.exchange.fetch_order(order_id, trade.pair)
+                        retry_count += 1
+            except InvalidOrderException as exception:
+                logger.warning(f"Unable to confirm cancellation of order {order_id}: {exception}")
+                return False
 
             # Avoid race condition where the order could not be cancelled coz its already filled.
             # Simply bailing here is the only safe way - as this order will then be
@@ -2101,6 +2113,7 @@ class FreqtradeBot(LoggingMixin):
             if corder.get("status") not in constants.NON_OPEN_EXCHANGE_STATES:
                 logger.warning(f"Order {order_id} for {trade.pair} not cancelled.")
                 return False
+            order_obj.ft_cancel_reason = reason
         else:
             # Order was cancelled already, so we can reuse the existing dict
             corder = order
@@ -2240,7 +2253,7 @@ class FreqtradeBot(LoggingMixin):
             # A safe exit amount isn't needed for futures, you can just exit/close the position
             return amount
 
-        # Update wallets to ensure amounts tied up in a stoploss is now free!
+        # Refresh balances, including amounts still reserved by open orders.
         self.wallets.update()
 
         trade_base_currency = self.exchange.get_pair_base_currency(pair)
@@ -2322,9 +2335,6 @@ class FreqtradeBot(LoggingMixin):
 
         limit = self.get_valid_price(custom_exit_price, proposed_limit_rate)
 
-        # First cancelling stoploss on exchange ...
-        trade = self.cancel_stoploss_on_exchange(trade, allow_nonblocking=True)
-
         amount = self._safe_exit_amount(trade, trade.pair, sub_trade_amt or trade.amount)
         time_in_force = self.strategy.order_time_in_force["exit"]
 
@@ -2351,6 +2361,8 @@ class FreqtradeBot(LoggingMixin):
         ):
             return False
 
+        # Keep exchange protection until the exit is approved and ready to submit.
+        trade = self.cancel_stoploss_on_exchange(trade, allow_nonblocking=True)
         try:
             with delay_sigterm:
                 # Execute exit and update trade record

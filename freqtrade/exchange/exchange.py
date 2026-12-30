@@ -1898,11 +1898,11 @@ class Exchange(LoggingMixin):
     def cancel_order_with_result(self, order_id: str, pair: str, amount: float) -> CcxtOrder:
         """
         Cancel order returning a result.
-        Creates a fake result if cancel order returns a non-usable result
-        and fetch_order does not work (certain exchanges don't return cancelled orders)
+        Use the order lookup when cancellation returns no usable result.
+        Propagate lookup errors instead of assuming the order was canceled without fills.
         :param order_id: Orderid to cancel
         :param pair: Pair corresponding to order_id
-        :param amount: Amount to use for fake response
+        :param amount: Retained for caller compatibility
         :return: Result from either cancel_order if usable, or fetch_order
         """
         try:
@@ -1911,20 +1911,7 @@ class Exchange(LoggingMixin):
                 return corder
         except InvalidOrderException:
             logger.warning(f"Could not cancel order {order_id} for {pair}.")
-        try:
-            order = self.fetch_order(order_id, pair)
-        except InvalidOrderException:
-            logger.warning(f"Could not fetch cancelled order {order_id}.")
-            order = {
-                "id": order_id,
-                "status": "canceled",
-                "amount": amount,
-                "filled": 0.0,
-                "fee": {},
-                "info": {},
-            }
-
-        return order
+        return self.fetch_order(order_id, pair)
 
     def cancel_stoploss_order_with_result(
         self, order_id: str, pair: str, amount: float

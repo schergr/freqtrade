@@ -105,9 +105,11 @@ from freqtrade.configuration import Configuration
 # Load config from multiple files
 config = Configuration.from_files(["config1.json", "config2.json"])
 
-# Show the config in memory
-print(json.dumps(config['original_config'], indent=2))
+# Show only the non-sensitive settings needed for this analysis.
+print(json.dumps({key: config[key] for key in ("timeframe", "dry_run") if key in config}, indent=2))
 ```
+
+Do not print the full configuration in a notebook. It can contain credentials and database URLs, and notebook outputs are saved with the file. Clear outputs before saving a copy to share or committing the notebook.
 
 For Interactive environments, have an additional configuration specifying `user_data_dir` and pass this in last, so you don't have to change directories while running the bot.
 Best avoid relative paths, since this starts at the storage location of the jupyter notebook, unless the directory is changed.

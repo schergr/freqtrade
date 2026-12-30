@@ -4942,11 +4942,9 @@ def test_cancel_order_with_result_error(default_conf, mocker, exchange_name, cap
     api_mock.fetch_order = MagicMock(side_effect=ccxt.InvalidOrder("Did not find order"))
     exchange = get_patched_exchange(mocker, default_conf, api_mock, exchange=exchange_name)
 
-    res = exchange.cancel_order_with_result("1234", "ETH/BTC", 1541)
-    assert isinstance(res, dict)
+    with pytest.raises(InvalidOrderException):
+        exchange.cancel_order_with_result("1234", "ETH/BTC", 1541)
     assert log_has("Could not cancel order 1234 for ETH/BTC.", caplog)
-    assert log_has("Could not fetch cancelled order 1234.", caplog)
-    assert res["amount"] == 1541
 
 
 # Ensure that if not dry_run, we should call API

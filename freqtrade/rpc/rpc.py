@@ -1075,7 +1075,7 @@ class RPC:
                 raise RPCException(f"Remaining amount of {remaining} would be too small.")
             sub_amount = amount
 
-        self._freqtrade.execute_trade_exit(
+        return self._freqtrade.execute_trade_exit(
             trade,
             current_rate,
             exit_check,
@@ -1083,8 +1083,6 @@ class RPC:
             sub_trade_amt=sub_amount,
             skip_custom_exit_price=price is not None and ordertype == "limit",
         )
-
-        return True
 
     def _rpc_force_exit(
         self,
@@ -1104,11 +1102,16 @@ class RPC:
 
         with self._freqtrade._exit_lock:
             if trade_id == "all":
-                # Execute exit for all open orders
-                for trade in Trade.get_open_trades():
-                    self.__exec_force_exit(trade, ordertype)
+                trades = Trade.get_open_trades()
+                if not trades:
+                    return {"result": "No open trades to exit."}
+                created = sum(self.__exec_force_exit(trade, ordertype) for trade in trades)
                 Trade.commit()
                 self._freqtrade.wallets.update()
+                if not created:
+                    raise RPCException("No exit orders were created.")
+                if created < len(trades):
+                    return {"result": f"Created exit orders for {created} of {len(trades)} trades."}
                 return {"result": "Created exit orders for all open trades."}
 
             # Query for trade
@@ -1175,42 +1178,33 @@ class RPC:
         Handler for forcebuy <asset> <price>
         Buys a pair trade at the given or current price
         """
-        self._force_entry_validations(pair)
-
-        # check if valid pair
-
-        # check if pair already has an open pair
-        trade: Trade | None = Trade.get_trades(
-            [Trade.is_open.is_(True), Trade.pair == pair]
-        ).first()
-        is_short = order_side == SignalDirection.SHORT
-        if trade:
-            is_short = trade.is_short
-            if not self._freqtrade.strategy.position_adjustment_enable:
-                raise RPCException(f"position for {pair} already open - id: {trade.id}")
-            if trade.has_open_orders:
-                raise RPCException(
-                    f"position for {pair} already open - id: {trade.id} "
-                    f"and has open order {','.join(trade.open_orders_ids)}"
-                )
-        else:
-            # Only apply side check for new trades.
-            self._force_entry_side_validations(is_short)
-            if Trade.get_open_trade_count() >= self._config["max_open_trades"]:
-                raise RPCException("Maximum number of trades is reached.")
-
-        if not stake_amount:
-            # gen stake amount
-            stake_amount = self._freqtrade.wallets.get_trade_stake_amount(
-                pair, self._config["max_open_trades"]
-            )
-
-        # execute buy
-        if not order_type:
-            order_type = self._freqtrade.strategy.order_types.get(
-                "force_entry", self._freqtrade.strategy.order_types["entry"]
-            )
         with self._freqtrade._exit_lock:
+            self._force_entry_validations(pair)
+            trade = Trade.get_trades([Trade.is_open.is_(True), Trade.pair == pair]).first()
+            is_short = order_side == SignalDirection.SHORT
+            if trade:
+                is_short = trade.is_short
+                if not self._freqtrade.strategy.position_adjustment_enable:
+                    raise RPCException(f"position for {pair} already open - id: {trade.id}")
+                if trade.has_open_orders:
+                    raise RPCException(
+                        f"position for {pair} already open - id: {trade.id} "
+                        f"and has open order {','.join(trade.open_orders_ids)}"
+                    )
+            else:
+                self._force_entry_side_validations(is_short)
+                if Trade.get_open_trade_count() >= self._config["max_open_trades"]:
+                    raise RPCException("Maximum number of trades is reached.")
+
+            if not stake_amount:
+                stake_amount = self._freqtrade.wallets.get_trade_stake_amount(
+                    pair, self._config["max_open_trades"]
+                )
+
+            if not order_type:
+                order_type = self._freqtrade.strategy.order_types.get(
+                    "force_entry", self._freqtrade.strategy.order_types["entry"]
+                )
             if self._freqtrade.execute_entry(
                 pair,
                 stake_amount,

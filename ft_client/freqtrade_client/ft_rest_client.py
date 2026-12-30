@@ -39,6 +39,7 @@ class FtRestClient:
         # allow configuration of pool
         adapter = HTTPAdapter(pool_connections=pool_connections, pool_maxsize=pool_maxsize)
         self._session.mount("http://", adapter)
+        self._session.mount("https://", adapter)
 
         if username and password:
             self._session.auth = (username, password)
@@ -65,6 +66,7 @@ class FtRestClient:
             return resp.json()
         except RequestConnectionError:
             logger.warning(f"Connection error - could not connect to {netloc}.")
+            raise
 
     def _get(self, apipath, params: ParamsT = None):
         return self._call("GET", apipath, params=params)

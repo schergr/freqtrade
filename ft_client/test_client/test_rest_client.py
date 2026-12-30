@@ -46,7 +46,8 @@ def test_FtRestClient_call_invalid(caplog):
         client._call("PUTTY", "/dummytest")
 
     client._session.request = MagicMock(side_effect=RequestsConnectionError())
-    client._call("GET", "/dummytest")
+    with pytest.raises(RequestsConnectionError):
+        client._call("GET", "/dummytest")
 
     assert log_has_re("Connection error", caplog)
 
@@ -141,6 +142,36 @@ def test_FtRestClient_call_explicit_methods(method, args, kwargs):
     executor = getattr(client, method)
     executor(*args, **kwargs)
     assert mock.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "host, expected_url",
+    [
+        ("127.0.0.1", "http://127.0.0.1:8080/api/v1/version"),
+        ("0.0.0.0", "http://127.0.0.1:8080/api/v1/version"),  # noqa: S104 - input, not a bind
+        ("::1", "http://[::1]:8080/api/v1/version"),
+        ("bot.example.test", "https://bot.example.test:8080/api/v1/version"),
+        ("192.0.2.10", "https://192.0.2.10:8080/api/v1/version"),
+    ],
+)
+def test_ft_client_transport(mocker, host, expected_url):
+    mocker.patch(
+        "freqtrade_client.ft_client.load_config",
+        return_value={"api_server": {"listen_ip_address": host}},
+    )
+    request = mocker.patch("requests.Session.request")
+    request.return_value.json.return_value = {"version": "test"}
+    main_exec(add_arguments(["version"]))
+    assert request.call_args.args == ("GET", expected_url)
+
+
+def test_ft_client_connection_failure(mocker, capsys):
+    mocker.patch("freqtrade_client.ft_client.load_config", return_value={})
+    mocker.patch("requests.Session.request", side_effect=RequestsConnectionError())
+    with pytest.raises(SystemExit) as exc:
+        main_exec(add_arguments(["ping"]))
+    assert exc.value.code == 1
+    assert capsys.readouterr().out == ""
 
 
 def test_ft_client(mocker, capsys, caplog):
