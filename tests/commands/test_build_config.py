@@ -1,3 +1,5 @@
+import os
+import stat
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -47,6 +49,8 @@ def test_validate_is_int():
 def test_start_new_config(mocker, caplog, tmp_path, exchange, credential):
     config_path = tmp_path / "config.json"
     config_path.write_text('{"dry_run": false}')
+    if os.name == "posix":
+        config_path.chmod(0o644)
     mocker.patch("freqtrade.configuration.deploy_config.ask_user_overwrite", return_value=True)
 
     sample_selections = {
@@ -78,6 +82,8 @@ def test_start_new_config(mocker, caplog, tmp_path, exchange, credential):
     args = ["new-config", "--config", str(config_path)]
     start_new_config(get_args(args))
 
+    if os.name == "posix":
+        assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
     assert log_has_re("Writing config to .*", caplog)
     result = rapidjson.loads(
         config_path.read_text(encoding="utf-8"),

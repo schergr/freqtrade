@@ -173,11 +173,11 @@ class ExternalMessageConsumer:
         :param producer: Dictionary containing producer info
         :param lock: An asyncio Lock
         """
+        name = producer["name"]
         while self._running:
             try:
                 host, port = producer["host"], producer["port"]
                 token = producer["ws_token"]
-                name = producer["name"]
                 scheme = "wss" if producer.get("secure", False) else "ws"
                 ws_url = f"{scheme}://{host}:{port}/api/v1/message/ws?token={token}"
 
@@ -195,8 +195,8 @@ class ExternalMessageConsumer:
                             self._send_requests(channel, self._channel_streams[name], producer),
                         )
 
-            except (websockets.exceptions.InvalidURI, ValueError) as e:
-                logger.error(f"{ws_url} is an invalid WebSocket URL - {e}")
+            except (websockets.exceptions.InvalidURI, ValueError):
+                logger.error("Producer %s has an invalid WebSocket URL.", name)
                 break
 
             except (
@@ -204,7 +204,12 @@ class ExternalMessageConsumer:
                 ConnectionRefusedError,
                 websockets.exceptions.InvalidHandshake,
             ) as e:
-                logger.error(f"Connection Refused - {e} retrying in {self.sleep_time}s")
+                logger.error(
+                    "Producer %s connection failed (%s); retrying in %ss.",
+                    name,
+                    type(e).__name__,
+                    self.sleep_time,
+                )
                 await asyncio.sleep(self.sleep_time)
                 continue
 
@@ -218,8 +223,7 @@ class ExternalMessageConsumer:
 
             except Exception as e:
                 # An unforeseen error has occurred, log and continue
-                logger.error("Unexpected error has occurred:")
-                logger.exception(e)
+                logger.error("Producer %s connection error (%s).", name, type(e).__name__)
                 await asyncio.sleep(self.sleep_time)
                 continue
 
@@ -285,9 +289,9 @@ class ExternalMessageConsumer:
                     continue
 
                 except Exception as e:
-                    # Just eat the error and continue reconnecting
-                    logger.warning(f"Ping error {channel} - {e} - retrying in {self.sleep_time}s")
-                    logger.debug(e, exc_info=e)
+                    logger.warning(
+                        "Ping error for producer %s (%s).", producer["name"], type(e).__name__
+                    )
                     raise
 
     def send_producer_request(self, producer_name: str, request: WSRequestSchema | dict[str, Any]):

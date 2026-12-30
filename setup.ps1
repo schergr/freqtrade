@@ -275,7 +275,11 @@ function Main {
     }
   }
   if ($PipInstallArguments.Count -ne 0) {
-    & pip install @PipInstallArguments # Use array splatting to pass arguments correctly
+    & python -m pip install @PipInstallArguments
+    if ($LASTEXITCODE -ne 0) {
+      Write-Log "Failed to install dependencies." -Level 'ERROR'
+      Exit-Script -exitCode 1
+    }
   }
 
   # Install freqtrade from setup using the virtual environment's Python

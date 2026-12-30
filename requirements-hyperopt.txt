@@ -5,4 +5,5 @@
 scikit-learn==1.10.0
 filelock==4.7.0
 optuna==5.1.0
+tqdm>=4.66.3
 cmaes==0.13.1

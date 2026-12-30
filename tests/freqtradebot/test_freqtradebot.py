@@ -5,7 +5,7 @@ import logging
 import signal
 import time
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from threading import Event, Thread
 from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
@@ -118,9 +118,9 @@ def test_process_scheduled_job_error(mocker, default_conf_usdt, caplog) -> None:
         side_effect=AttributeError("'str' object has no attribute 'keys'"),
     )
     freqtrade = get_patched_freqtradebot(mocker, default_conf_usdt)
-    # Make all jobs due
+    # schedule compares against naive local time, not naive UTC.
     for job in freqtrade._schedule.jobs:
-        job.next_run = dt_now().replace(tzinfo=None) - timedelta(seconds=1)
+        job.next_run = datetime.now() - timedelta(seconds=1)
 
     freqtrade.process()
     assert log_has_re(r"Error in scheduled job .*record_wallet_state.*", caplog)
@@ -701,9 +701,12 @@ def test_create_trades_preopen(
     # Change order_id for new orders
     limit_buy_order_usdt_open["id"] = "123444"
 
-    # Create 2 new trades using create_trades
-    assert freqtrade.create_trade("ETH/USDT")
-    assert freqtrade.create_trade("NEO/BTC")
+    # Existing pairs are ineligible even when there are free trade slots.
+    assert not freqtrade.create_trade("ETH/USDT")
+    assert not freqtrade.create_trade("NEO/BTC")
+    assert freqtrade.create_trade("XRP/USDT")
+    limit_buy_order_usdt_open["id"] = "123445"
+    assert freqtrade.create_trade("NEO/USDT")
 
     trades = Trade.get_open_trades()
     assert len(trades) == 4
@@ -2111,10 +2114,9 @@ def test_adjust_entry_replace_fail(
     # Attempt replace order - which fails
     freqtrade.strategy.adjust_entry_price = MagicMock(return_value=12234)
     freqtrade.manage_open_orders()
-    trades = Trade.session.scalars(select(Trade).where(Order.ft_trade_id == Trade.id)).all()
 
-    assert len(trades) == 0
-    assert len(Order.session.scalars(select(Order)).all()) == 0
+    assert Trade.get_open_trades() == [open_trade]
+    assert len(open_trade.open_orders) == 1
     assert fetch_order_mock.call_count == 4
     assert log_has_re(r"Could not fully cancel order.*, therefore not replacing\.", caplog)
 
@@ -2752,6 +2754,42 @@ def test_handle_cancel_enter(mocker, caplog, default_conf_usdt, limit_order, is_
     assert fo_mock.call_count == 3
 
 
+@pytest.mark.parametrize("replacing", [False, True])
+def test_unconfirmed_entry_cancel_keeps_order(
+    mocker, default_conf_usdt, fee, ticker_usdt, replacing
+):
+    freqtrade = get_patched_freqtradebot(mocker, default_conf_usdt)
+    mocker.patch.object(freqtrade.exchange, "fetch_ticker", ticker_usdt)
+    trade = mock_trade_usdt_4(fee, False)
+    Trade.session.add(trade)
+    Trade.commit()
+    order = trade.open_orders[0]
+    venue_order = order.to_ccxt_object()
+    mocker.patch.object(freqtrade.exchange, "cancel_order", return_value={})
+    lookup = mocker.patch.object(
+        freqtrade.exchange, "fetch_order", side_effect=InvalidOrderException
+    )
+    new_entry = mocker.patch.object(freqtrade, "execute_entry")
+
+    if replacing:
+        freqtrade.handle_replace_order(
+            venue_order, order, trade, 3.0, True, CANCEL_REASON["REPLACE"], replacing=True
+        )
+    else:
+        assert not freqtrade.handle_cancel_order(
+            venue_order, order, trade, CANCEL_REASON["TIMEOUT"]
+        )
+    Trade.commit()
+    assert Trade.get_open_trades() == [trade]
+    assert trade.open_orders == [order]
+    new_entry.assert_not_called()
+
+    lookup.side_effect = None
+    lookup.return_value = {**venue_order, "status": "canceled", "filled": 0.0}
+    assert freqtrade.handle_cancel_order(venue_order, order, trade, CANCEL_REASON["TIMEOUT"])
+    assert not Trade.get_open_trades()
+
+
 @pytest.mark.parametrize("is_short", [False, True])
 @pytest.mark.parametrize(
     "limit_buy_order_canceled_empty",
@@ -2835,10 +2873,11 @@ def test_handle_cancel_enter_corder_empty(
     patch_exchange(mocker)
     l_order = limit_order[entry_side(is_short)]
     cancel_order_mock = MagicMock(return_value=cancelorder)
+    fetch_order_mock = MagicMock(return_value={**l_order, "filled": 0.0, "status": "canceled"})
     mocker.patch.multiple(
         EXMS,
         cancel_order=cancel_order_mock,
-        fetch_order=MagicMock(side_effect=InvalidOrderException),
+        fetch_order=fetch_order_mock,
     )
 
     freqtrade = FreqtradeBot(default_conf_usdt)
@@ -2851,12 +2890,13 @@ def test_handle_cancel_enter_corder_empty(
     reason = CANCEL_REASON["TIMEOUT"]
     assert freqtrade.handle_cancel_enter(trade, l_order, trade.open_orders[0], reason)
     assert cancel_order_mock.call_count == 1
+    fetch_order_mock.assert_called_once()
 
     cancel_order_mock.reset_mock()
     l_order["filled"] = 1.0
     order = deepcopy(l_order)
     order["status"] = "canceled"
-    mocker.patch(f"{EXMS}.fetch_order", return_value=order)
+    fetch_order_mock.return_value = order
     assert not freqtrade.handle_cancel_enter(trade, l_order, trade.open_orders[0], reason)
     assert cancel_order_mock.call_count == 1
 
@@ -2935,6 +2975,7 @@ def test_handle_cancel_exit_limit(
         ),
     ]
     order = {"id": "sell_123456", "remaining": 1, "amount": 1, "status": "open"}
+    cancel_order_mock.return_value = {**order, "fee": {}, "filled": 0.0, "status": "canceled"}
     reason = CANCEL_REASON["TIMEOUT"]
     order_obj = trade.open_orders[-1]
     send_msg_mock.reset_mock()
@@ -3169,6 +3210,7 @@ def test_execute_trade_exit_up(
     assert trade.is_short == is_short
     assert trade
     assert freqtrade.strategy.confirm_trade_exit.call_count == 0
+    cancel_stoploss = mocker.spy(freqtrade, "cancel_stoploss_on_exchange")
 
     # Increase the price and sell it
     mocker.patch.multiple(
@@ -3184,6 +3226,7 @@ def test_execute_trade_exit_up(
     assert freqtrade.strategy.confirm_trade_exit.call_count == 1
     assert id(freqtrade.strategy.confirm_trade_exit.call_args_list[0][1]["trade"]) != id(trade)
     assert freqtrade.strategy.confirm_trade_exit.call_args_list[0][1]["trade"].id == trade.id
+    cancel_stoploss.assert_not_called()
 
     # Repatch with true
     freqtrade.strategy.confirm_trade_exit = MagicMock(return_value=True)
@@ -3195,6 +3238,7 @@ def test_execute_trade_exit_up(
     assert freqtrade.strategy.confirm_trade_exit.call_count == 1
 
     assert rpc_mock.call_count == 1
+    cancel_stoploss.assert_called_once_with(trade, allow_nonblocking=True)
     last_msg = rpc_mock.call_args_list[-1][0][0]
     assert {
         "trade_id": 1,
@@ -4591,6 +4635,26 @@ def test_order_book_depth_of_market(
 
         assert trade.open_rate == ticker_usdt.return_value[ticker_side]
         assert whitelist == default_conf_usdt["exchange"]["pair_whitelist"]
+
+
+@pytest.mark.parametrize("missing_side", ["bids", "asks"])
+@pytest.mark.parametrize("levels", [[], [[10.0, 0.0]]], ids=["empty", "zero-volume"])
+def test_entry_skips_unavailable_depth(mocker, default_conf_usdt, missing_side, levels):
+    default_conf_usdt["entry_pricing"]["check_depth_of_market"] = {
+        "enabled": True,
+        "bids_to_ask_delta": 1.0,
+    }
+    bot = get_patched_freqtradebot(mocker, default_conf_usdt)
+    bot.active_pair_whitelist = ["ETH/USDT", "LTC/USDT"]
+    patch_get_signal(bot, enter_long=True)
+    book = {"bids": [[10.0, 2.0]], "asks": [[11.0, 1.0]]}
+    mocker.patch.object(
+        bot.exchange, "fetch_l2_order_book", side_effect=[{**book, missing_side: levels}, book]
+    )
+    entry = mocker.patch.object(bot, "execute_entry", return_value=True)
+
+    assert bot.enter_positions(1) == 1
+    assert [call.args[0] for call in entry.call_args_list] == ["LTC/USDT"]
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from unittest.mock import ANY, MagicMock, PropertyMock
+from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 import pytest
 from numpy import isnan
@@ -992,9 +992,14 @@ def test_rpc_force_exit(default_conf, ticker, fee, mocker) -> None:
         rpc._rpc_force_exit("22222")
 
     msg = rpc._rpc_force_exit("all")
-    assert msg == {"result": "Created exit orders for all open trades."}
+    assert msg == {"result": "No open trades to exit."}
 
     freqtradebot.enter_positions(1)
+    with patch.object(freqtradebot, "execute_trade_exit", return_value=False):
+        with pytest.raises(RPCException, match="Failed to exit trade"):
+            rpc._rpc_force_exit("1")
+        with pytest.raises(RPCException, match="No exit orders were created"):
+            rpc._rpc_force_exit("all")
     msg = rpc._rpc_force_exit("all")
     assert msg == {"result": "Created exit orders for all open trades."}
 
@@ -1469,8 +1474,16 @@ def test_rpc_force_entry(mocker, default_conf, ticker, fee, limit_buy_order_open
     patch_get_signal(freqtradebot)
     rpc = RPC(freqtradebot)
     pair = "ETH/BTC"
+    count_open_trades = Trade.get_open_trade_count
+
+    def count_while_locked():
+        assert freqtradebot._exit_lock.locked()
+        return count_open_trades()
+
+    mocker.patch.object(Trade, "get_open_trade_count", side_effect=count_while_locked)
     with pytest.raises(RPCException, match=r"Maximum number of trades is reached\."):
         rpc._rpc_force_entry(pair, None)
+    buy_mm.assert_not_called()
     freqtradebot.config["max_open_trades"] = 5
 
     trade = rpc._rpc_force_entry(pair, None)

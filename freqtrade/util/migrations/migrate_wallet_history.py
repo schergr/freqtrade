@@ -25,19 +25,21 @@ def migrate_wallet_history(config: Config, exchange: Exchange, starting_balance:
         logger.debug("Wallet history migration already completed.")
         return
     logger.info("Starting wallet history migration...")
-    _migrate_wallet_history(config, exchange, starting_balance)
-    logger.info("Wallet history migration completed.")
+    if not _migrate_wallet_history(config, exchange, starting_balance):
+        return
     KeyValueStore.store_value("wallet_history_migration", 1)
     KeyValueStore.store_value("wallet_history_migration_date", dt_now())
+    logger.info("Wallet history migration completed.")
 
 
-def _migrate_wallet_history(config: Config, exchange: Exchange, starting_balance: float):
+def _migrate_wallet_history(config: Config, exchange: Exchange, starting_balance: float) -> bool:
     # Prepare balance distribution data with OHLCV rates
     balance_dist, pairlist_valid = _prepare_balance_distribution(config, exchange, starting_balance)
     if not balance_dist.empty and pairlist_valid:
-        _create_wallet_history_entries(
+        return _create_wallet_history_entries(
             config, exchange, balance_dist, pairlist_valid, config["stake_currency"]
         )
+    return True
 
 
 def _prepare_balance_distribution(
@@ -126,7 +128,7 @@ def _create_wallet_history_entries(
     balance_dist: pd.DataFrame,
     pairlist_valid: list[str],
     stake_currency: str,
-):
+) -> bool:
     is_futures = config["trading_mode"] == "futures"
     # Precompute column indices for faster tuple-based iteration
     # Assume the first column is the index (date)
@@ -212,3 +214,5 @@ def _create_wallet_history_entries(
         except Exception as e:
             WalletHistory.session.rollback()
             logger.error(f"Error saving wallet balance records: {e}")
+            return False
+    return True

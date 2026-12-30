@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -311,6 +311,7 @@ def test_migrate_wallet_history_stores_migration_date(
     exchange.get_option.return_value = True
     exchange.markets = markets
     exchange.refresh_latest_ohlcv.return_value = ohlcv_data
+    exchange.get_pair_base_currency.return_value = "ETH"
 
     migrate_wallet_history(default_conf_usdt, exchange, 1000.0)
 
@@ -381,9 +382,7 @@ def test_migrate_wallet_history_with_patched_exchange(mocker, default_conf_usdt,
 
 
 @pytest.mark.usefixtures("init_persistence")
-def test_migrate_wallet_history_db_error_handling(
-    mocker, default_conf_usdt, fee, time_machine, markets
-):
+def test_migrate_wallet_history_db_error_handling(default_conf_usdt, fee, time_machine, markets):
     """Test that database errors are handled gracefully."""
     start_time = dt_utc(2024, 1, 10, 12, 0, 0)
     time_machine.move_to(start_time, tick=False)
@@ -413,17 +412,21 @@ def test_migrate_wallet_history_db_error_handling(
     exchange.get_option.return_value = True
     exchange.markets = markets
     exchange.refresh_latest_ohlcv.return_value = ohlcv_data
+    exchange.get_pair_base_currency.return_value = "ETH"
 
-    # Mock bulk_save_objects to raise an exception
-    mocker.patch.object(
+    with patch.object(
         WalletHistory.session, "bulk_save_objects", side_effect=Exception("DB Error")
-    )
+    ):
+        migrate_wallet_history(default_conf_usdt, exchange, 1000.0)
 
-    # Should not raise exception, but handle error gracefully
+    assert KeyValueStore.get_int_value("wallet_history_migration") is None
+    assert KeyValueStore.get_datetime_value("wallet_history_migration_date") is None
+    assert WalletHistory.session.query(WalletHistory).count() == 0
+
     migrate_wallet_history(default_conf_usdt, exchange, 1000.0)
-
-    # Migration flag should still be set even after error in _migrate
     assert KeyValueStore.get_int_value("wallet_history_migration") == 1
+    assert KeyValueStore.get_datetime_value("wallet_history_migration_date") is not None
+    assert WalletHistory.session.query(WalletHistory).count() > 0
 
 
 @pytest.mark.usefixtures("init_persistence")

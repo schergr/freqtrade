@@ -12,13 +12,21 @@ SUPPORTED_MINOR_VERS=(15 14 13 12)
 SUPPORTED_PY_VERSIONS="3.12, 3.13, 3.14 and 3.15"
 
 function check_installed_pip() {
-   ${PYTHON} -m pip > /dev/null
-   if [ $? -ne 0 ]; then
+    if ! "${PYTHON}" -m pip --version > /dev/null 2>&1; then
         echo_block "Installing Pip for ${PYTHON}"
-        curl https://bootstrap.pypa.io/get-pip.py -s -o get-pip.py
-        ${PYTHON} get-pip.py
-        rm get-pip.py
-   fi
+        local bootstrap
+        bootstrap=$(mktemp "${TMPDIR:-/tmp}/freqtrade-get-pip.XXXXXXXX") || return 1
+        if ! curl --fail --silent --show-error --location --proto '=https' \
+            --output "$bootstrap" https://bootstrap.pypa.io/get-pip.py; then
+            rm -f -- "$bootstrap"
+            echo "Could not download the pip bootstrap." >&2
+            return 1
+        fi
+        local status=0
+        "${PYTHON}" "$bootstrap" || status=$?
+        rm -f -- "$bootstrap"
+        return "$status"
+    fi
 }
 
 # Check which python version is installed
@@ -42,7 +50,7 @@ function check_installed_python() {
         which $PYTHON
         if [ $? -eq 0 ]; then
             echo "using ${PYTHON}"
-            check_installed_pip
+            check_installed_pip || return $?
             PIP="${PYTHON} -m pip"
             return
         fi
@@ -282,7 +290,7 @@ function help() {
 }
 
 # Verify if 3.12+ is installed
-check_installed_python
+check_installed_python || exit $?
 
 case $* in
 --install|-i)

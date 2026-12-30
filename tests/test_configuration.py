@@ -29,7 +29,6 @@ from freqtrade.configuration.load_config import (
     load_config_file,
     load_file,
     load_from_files,
-    log_config_error_range,
 )
 from freqtrade.constants import DEFAULT_DB_DRYRUN_URL, DEFAULT_DB_PROD_URL, ENV_VAR_PREFIX
 from freqtrade.enums import CandleType, RPCMessageType, RunMode
@@ -83,44 +82,14 @@ def test_load_config_file(default_conf, mocker, caplog) -> None:
     assert validated_conf.items() >= default_conf.items()
 
 
-def test_load_config_file_error(default_conf, mocker, caplog) -> None:
-    del default_conf["user_data_dir"]
-    default_conf["datadir"] = str(default_conf["datadir"])
-    filedata = json.dumps(default_conf).replace('"stake_amount": 0.001,', '"stake_amount": .001,')
-    mocker.patch(
-        "freqtrade.configuration.load_config.Path.open", mocker.mock_open(read_data=filedata)
-    )
-    mocker.patch.object(Path, "read_text", MagicMock(return_value=filedata))
+def test_load_config_file_error(tmp_path) -> None:
+    path = tmp_path / "config.json"
+    marker = "sample-value-not-for-diagnostics"
+    path.write_text(f'{{"example": "{marker}", "stake_amount": .001}}', encoding="utf-8")
 
-    with pytest.raises(OperationalException, match=r".*Please verify the following segment.*"):
-        load_config_file("somefile")
-
-
-def test_load_config_file_error_range(default_conf, mocker, caplog) -> None:
-    del default_conf["user_data_dir"]
-    default_conf["datadir"] = str(default_conf["datadir"])
-    filedata = json.dumps(default_conf).replace('"stake_amount": 0.001,', '"stake_amount": .001,')
-    mocker.patch.object(Path, "read_text", MagicMock(return_value=filedata))
-
-    x = log_config_error_range("somefile", "Parse error at offset 64: Invalid value.")
-    assert isinstance(x, str)
-    assert (
-        x == '{"max_open_trades": 1, "stake_currency": "BTC", '
-        '"stake_amount": .001, "fiat_display_currency": "USD", '
-        '"timeframe": "5m", "dry_run": true, "cance'
-    )
-
-    filedata = json.dumps(default_conf, indent=2).replace(
-        '"stake_amount": 0.001,', '"stake_amount": .001,'
-    )
-    mocker.patch.object(Path, "read_text", MagicMock(return_value=filedata))
-
-    x = log_config_error_range("somefile", "Parse error at offset 4: Invalid value.")
-    assert isinstance(x, str)
-    assert x == '  "max_open_trades": 1,\n  "stake_currency": "BTC",\n  "stake_amount": .001,'
-
-    x = log_config_error_range("-", "")
-    assert x == ""
+    with pytest.raises(ConfigurationError, match=r"offset \d+") as error:
+        load_config_file(str(path))
+    assert marker not in str(error.value)
 
 
 def test_load_file_error(tmp_path):

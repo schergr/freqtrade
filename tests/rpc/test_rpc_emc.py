@@ -299,7 +299,8 @@ async def test_emc_create_connection_invalid_url(default_conf, caplog, mocker, h
     try:
         emc._running = True
         await emc._create_connection(emc.producers[0], asyncio.Lock())
-        assert log_has_re(r".+ is an invalid WebSocket URL .+", caplog)
+        assert "invalid WebSocket URL" in caplog.text
+        assert _TEST_WS_TOKEN not in caplog.text
     finally:
         emc.shutdown()
 
@@ -325,7 +326,7 @@ async def test_emc_create_connection_error(default_conf, caplog, mocker):
     )
 
     # Test unexpected error
-    mocker.patch("websockets.connect", side_effect=RuntimeError)
+    mocker.patch("websockets.connect", side_effect=RuntimeError(_TEST_WS_TOKEN))
 
     dp = DataProvider(default_conf, None, None, None)
     # Handle start explicitly to avoid messing with threading in tests
@@ -341,7 +342,8 @@ async def test_emc_create_connection_error(default_conf, caplog, mocker):
     try:
         emc._running = True
         await emc._create_connection(emc.producers[0], asyncio.Lock())
-        assert log_has("Unexpected error has occurred:", caplog)
+        assert "RuntimeError" in caplog.text
+        assert _TEST_WS_TOKEN not in caplog.text
     finally:
         emc.shutdown()
 

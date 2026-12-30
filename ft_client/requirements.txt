@@ -1,3 +1,5 @@
 # Requirements for freqtrade client library
 requests==2.34.2
+certifi>=2026.10.18
+idna>=3.15
 python-rapidjson==1.26

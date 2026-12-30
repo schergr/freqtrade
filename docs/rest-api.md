@@ -100,6 +100,10 @@ freqtrade-client <command> [optional parameters]
 
 By default, the script assumes `127.0.0.1` (localhost) and port `8080` to be used, however you can specify a configuration file to override this behaviour.
 
+The CLI uses HTTP only for loopback destinations and maps wildcard bind addresses to loopback.
+For a remote bot, set `listen_ip_address` and `listen_port` in a separate **client** config to the hostname and port of an HTTPS reverse proxy with a trusted certificate.
+Remote HTTP is not supported. Connection failures exit with a nonzero status.
+
 #### Minimalistic client config
 
 ``` json
