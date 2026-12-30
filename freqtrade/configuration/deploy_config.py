@@ -1,6 +1,7 @@
 import logging
 import secrets
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from questionary import Separator, prompt
@@ -267,4 +268,15 @@ def deploy_new_config(config_path: Path, selections: dict[str, Any]) -> None:
         "Please make sure to check the configuration contents and adjust settings to your needs."
     )
 
-    config_path.write_text(config_text)
+    # Write to a private file first, then replace the destination (not a symlink's target).
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=config_path.parent, delete=False
+        ) as file:
+            temporary_path = Path(file.name)
+            file.write(config_text)
+        temporary_path.replace(config_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)

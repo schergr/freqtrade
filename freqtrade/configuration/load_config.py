@@ -20,24 +20,6 @@ logger = logging.getLogger(__name__)
 CONFIG_PARSE_MODE = rapidjson.PM_COMMENTS | rapidjson.PM_TRAILING_COMMAS
 
 
-def log_config_error_range(path: str, errmsg: str) -> str:
-    """Parses configuration file and prints range around error"""
-    if path != "-":
-        offsetlist = re.findall(r"(?<=Parse\serror\sat\soffset\s)\d+", errmsg)
-        if offsetlist:
-            offset = int(offsetlist[0])
-            text = Path(path).read_text(encoding="utf-8")
-            # Fetch an offset of 80 characters around the error line
-            subtext = text[offset - min(80, offset) : offset + 80]
-            segments = subtext.split("\n")
-            if len(segments) > 3:
-                # Remove first and last lines, to avoid odd truncations
-                return "\n".join(segments[1:-1])
-            else:
-                return subtext
-    return ""
-
-
 def load_file(path: Path) -> dict[str, Any]:
     try:
         with path.open("r") as file:
@@ -63,12 +45,9 @@ def load_config_file(path: str) -> dict[str, Any]:
             " Please create a config file or check whether it exists."
         ) from None
     except rapidjson.JSONDecodeError as e:
-        err_range = log_config_error_range(path, str(e))
-        raise ConfigurationError(
-            f"{e}\nPlease verify the following segment of your configuration:\n{err_range}"
-            if err_range
-            else "Please verify your configuration file for syntax errors."
-        )
+        offset = re.match(r"Parse error at offset ([0-9]+):", str(e))
+        location = f" at offset {offset[1]}" if offset else ""
+        raise ConfigurationError(f"Configuration syntax error{location}.") from None
 
     return config
 
